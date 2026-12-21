@@ -1,0 +1,135 @@
+name: Build Axmolotl (Windows & Android)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+# ==========================================
+# SINGLE SOURCE OF TRUTH — Edit metadata here
+# ==========================================
+env:
+  APP_NAME: Axmolotl                # Window title & Android display name
+  BINARY_NAME: axmolotl             # Windows .exe name (no spaces)
+  PACKAGE_ID: com.yourname.axmolotl # Android package / applicationId
+  VERSION_NAME: 1.0.0               # Version string (Windows & Android)
+  VERSION_CODE: 1                   # Android integer version code
+  AXMOL_BRANCH: release/2.x         # Axmol v2 LTS branch
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout ${{ env.BINARY_NAME }}
+        uses: actions/checkout@v4
+
+      - name: Apply Metadata (Windows & CMake)
+        shell: pwsh
+        run: |
+          # Update CMake binary/project name
+          if (Test-Path "CMakeLists.txt") {
+            (Get-Content "CMakeLists.txt") -replace 'set\(APP_NAME .*?\)', "set(APP_NAME $env:BINARY_NAME)" | Set-Content "CMakeLists.txt"
+          }
+          # Update Desktop window title in AppDelegate.cpp
+          if (Test-Path "Source/AppDelegate.cpp") {
+            (Get-Content "Source/AppDelegate.cpp") -replace 'createWithRect\(".*?"', "createWithRect(`"$env:APP_NAME`"" | Set-Content "Source/AppDelegate.cpp"
+          }
+          # Update Windows .rc version & product name if present
+          if (Test-Path "proj.win32/game.rc") {
+            $winVer = "$env:VERSION_NAME.0" -replace '\.', ','
+            $rc = Get-Content "proj.win32/game.rc"
+            $rc = $rc -replace '("FileDescription",\s*)".*?"', "`$1`"$env:APP_NAME`""
+            $rc = $rc -replace '("ProductName",\s*)".*?"', "`$1`"$env:APP_NAME`""
+            $rc = $rc -replace '("FileVersion",\s*)".*?"', "`$1`"$env:VERSION_NAME`""
+            $rc = $rc -replace '("ProductVersion",\s*)".*?"', "`$1`"$env:VERSION_NAME`""
+            $rc | Set-Content "proj.win32/game.rc"
+          }
+
+      - name: Cache Axmol Engine
+        id: cache-axmol-win
+        uses: actions/cache@v4
+        with:
+          path: ../axmol
+          key: axmol-win-${{ env.AXMOL_BRANCH }}
+
+      - name: Clone & Setup Axmol Engine
+        if: steps.cache-axmol-win.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          git clone --depth 1 -b ${{ env.AXMOL_BRANCH }} https://github.com/axmolengine/axmol.git ../axmol
+          cd ../axmol
+          ./setup.ps1
+
+      - name: Build Windows (Release)
+        shell: pwsh
+        run: |
+          $env:AX_ROOT = (Resolve-Path "../axmol").Path
+          $env:PATH = "$env:AX_ROOT/tools/cmdline;$env:PATH"
+          axmol build -p win32 -c Release
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BINARY_NAME }}-windows-v${{ env.VERSION_NAME }}
+          path: build/bin/Release/
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout ${{ env.BINARY_NAME }}
+        uses: actions/checkout@v4
+
+      - name: Apply Metadata (Android & CMake)
+        shell: bash
+        run: |
+          # Update CMake binary/project name
+          if [ -f "CMakeLists.txt" ]; then
+            sed -i "s/set(APP_NAME .*)/set(APP_NAME ${BINARY_NAME})/g" CMakeLists.txt
+          fi
+          # Update Android app display name
+          if [ -f "proj.android/app/res/values/strings.xml" ]; then
+            sed -i "s|<string name=\"app_name\">.*</string>|<string name=\"app_name\">${APP_NAME}</string>|g" proj.android/app/res/values/strings.xml
+          fi
+          # Update Android package ID, versionName, and versionCode
+          if [ -f "proj.android/app/build.gradle" ]; then
+            sed -i "s|applicationId \".*\"|applicationId \"${PACKAGE_ID}\"|g" proj.android/app/build.gradle
+            sed -i "s|versionName \".*\"|versionName \"${VERSION_NAME}\"|g" proj.android/app/build.gradle
+            sed -i "s|versionCode [0-9]*|versionCode ${VERSION_CODE}|g" proj.android/app/build.gradle
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Cache Axmol Engine
+        id: cache-axmol-android
+        uses: actions/cache@v4
+        with:
+          path: ../axmol
+          key: axmol-android-${{ env.AXMOL_BRANCH }}
+
+      - name: Clone & Setup Axmol Engine
+        if: steps.cache-axmol-android.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git clone --depth 1 -b ${{ env.AXMOL_BRANCH }} https://github.com/axmolengine/axmol.git ../axmol
+          cd ../axmol
+          ./setup.ps1
+
+      - name: Build Android APK (Debug)
+        shell: bash
+        run: |
+          export AX_ROOT="$(realpath ../axmol)"
+          export PATH="$AX_ROOT/tools/cmdline:$PATH"
+          axmol build -p android -a arm64-v8a
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BINARY_NAME }}-android-v${{ env.VERSION_NAME }}
+          path: proj.android/app/build/outputs/apk/**/*.apk
